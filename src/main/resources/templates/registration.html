@@ -18,7 +18,7 @@
         <input type="email" th:field="*{email}" />
         <div class="error" th:if="${#fields.hasErrors('email')}" th:errors="*{email}"></div>
 
-        <label>Phone:</label>
+        <label>Phone number:</label>
         <input type="text" th:field="*{phone}" />
         <div class="error" th:if="${#fields.hasErrors('phone')}" th:errors="*{phone}"></div>
 
