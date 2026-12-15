@@ -1,91 +1,123 @@
-pipeline {
-   
-   agent any
-
-   tools {
-       maven 'Maven-3.9.12'
-   }
-
-   triggers{
-      githubPush()
-   }
-
-  options {
-      disableConcurrentBuilds()
-      timeout(5)
-      buildDiscarder logRotator(daysToKeepStr: '5', numToKeepStr: '10')
-   }
-
-
-    environment {
-        SONARQUBE_TOKEN = credentials('SonarQubeToken')
-        SONARQUBE_HOST_URL = 'http://172.31.6.94:9000'
+pipeline{
+    agent any
+    
+    environment{
+        TOMCAT_SERVERIP = "54.85.70.130"
+        TOMCAT_SERVER_SSH_USER = "ec2-user"
+    }
+    tools {
+        maven 'Maven_3.9.16'
     }
 
-    stages {
-      
-        stage('Maven Build') {
-            steps {
-                sh "mvn clean package"
+    
+    stages{
+        
+        stage("Git Clone"){
+            steps{ //clone git repo
+                            git branch: 'development', credentialsId: 'GithubToken', url: 'https://github.com/ashwinishahu04/student-reg-webapp.git'
             }
         }
-        stage('SonarQube Analysis') {
-            steps {
-               sh "mvn sonar:sonar -Dsonar.url=${SONARQUBE_HOST_URL} -Dsonar.token=${SONARQUBE_TOKEN}"
+        
+        stage("Maven Build"){
+            steps{
+                sh "echo $PATH"
+                sh "mvn clean package"    
             }
         }
-        stage('Upload War to Nexus') {
-            steps {
+        stage("Sonar Scan"){
+            steps{
+                withSonarQubeEnv('SonarqubeServer') {
+                        sh "mvn sonar:sonar"
+                    }
+                }
+                     }
+        stage("WaitForSonarQubeQualityGate"){
+            steps{
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+        
+        stage("Upload package to Nexus"){
+            steps{
                 sh "mvn clean deploy"
             }
         }
-
-        stage('Deploy to Tomcat') {
-            environment {
-                 TOMCAT_SERVER_IP = "172.31.11.157"
+        
+        stage("Deploy to Tomcat"){
+            steps{
+                sshagent(credentials: ['Tomcat_Server_SSH'], executable: '') {
+    // some block
+                    sh """ssh -o StrictHostKeyChecking=no ${TOMCAT_SERVER_SSH_USER}@${TOMCAT_SERVERIP} sudo systemctl stop tomcat
+                     ssh -o StrictHostKeyChecking=no ${TOMCAT_SERVER_SSH_USER}@${TOMCAT_SERVERIP} sudo rm /opt/tomcat/webapps/student-reg-webapp*.war || true
+                     ssh -o StrictHostKeyChecking=no ${TOMCAT_SERVER_SSH_USER}@${TOMCAT_SERVERIP} sudo rm -rf /opt/tomcat/webapps/student-reg-webapp*.war || true
+                     scp -o StrictHostKeyChecking=no target/student-reg-webapp.war ${TOMCAT_SERVER_SSH_USER}@${TOMCAT_SERVERIP}:/opt/tomcat/webapps/student-reg-webapp.war
+                     ssh -o StrictHostKeyChecking=no ${TOMCAT_SERVER_SSH_USER}@${TOMCAT_SERVERIP} sudo systemctl start tomcat"""
+                }            
             }
-            steps {
-               sshagent (credentials: ['Tomcat_SSH_Cred']) {
-                    sh "ssh -o StrictHostKeyChecking=no ec2-user@${TOMCAT_SERVER_IP} sudo systemctl stop tomcat"
-                    sh "ssh -o StrictHostKeyChecking=no ec2-user@${TOMCAT_SERVER_IP} rm -f /opt/tomcat/webapps/student-reg-webapp.war"
-                    sh "sleep 10"
-                    sh "scp -o StrictHostKeyChecking=no target/student-reg-webapp.war ec2-user@${TOMCAT_SERVER_IP}:/opt/tomcat/webapps/student-reg-webapp.war"
-                    sh "ssh -o StrictHostKeyChecking=no ec2-user@${TOMCAT_SERVER_IP} sudo systemctl start tomcat"
-                }
-            }
-       }
-   }
-  
-   post {
-    always {
-       cleanWs()
+        }
     }
-    success {
-       slackSend channel: 'lic-app-team', color: "good"  , message: "Jenkins Job ${env.JOB_NAME} - ${env.BUILD_NUMBER} - SUCCESS. Please check the Jenkins console output for details. ${env.BUILD_URL}"
-       sendEmail("SUCCESS")
-    }
-    failure {
-      slackSend channel: 'lic-app-team', color: "danager"  , message: "Jenkins Job ${env.JOB_NAME} - ${env.BUILD_NUMBER} - FAILURE. Please check the Jenkins console output for details. ${env.BUILD_URL}"
-      sendEmail("FAILED")
+    
+    post {
+
+    always{
+        script{
+            def buildStatus = currentBuild.result ?: 'SUCCESS'
+        sendEmail(buildStatus)
+        }
     }
 
-   }
+    }
 }
+def sendEmail(String buildStatus) {
 
-def sendEmail(String buildStatus){
-    emailext body:  """
-                    <html>
-                    <body style="font-family: Arial, sans-serif; background-color: #f4f4f4; padding: 20px;">
-                        <h2 style="color: #2d87f0;">Jenkins Build Notification</h2>
-                        <p><strong>Build Result:</strong> ${buildStatus}</p>
-                        <p><strong>Build Number:</strong> ${env.BUILD_NUMBER}</p>
-                        <p><strong>Project:</strong> ${env.JOB_NAME}</p>
-                        <p><strong>Build URL:</strong> <a href="${env.BUILD_URL}">${env.BUILD_URL}</a></p>
-                        <p>For more details, please visit the Jenkins job page.</p>
-                    </body>
-                    </html>
-                    """, 
-        subject: "${env.JOB_NAME} - ${env.BUILD_NUMBER} - ${buildStatus}", 
-        to: 'balajireddy.urs@gmail.com,rushitechnologiesbanglore@gmail.com',
-        mimeType: 'text/html'
-}
+    String subject = "${env.JOB_NAME} - Build #${env.BUILD_NUMBER} - ${buildStatus}"
+    String body = """<!DOCTYPE html>
+    <html>
+            <body style="font-family: Arial, sans-serif; color: #222;">
+
+                <div style="max-width: 600px; margin: 20px auto;">
+
+                    <div style="background-color: #f1f2f4;
+                                padding: 20px 12px;
+                                border-bottom: 3px solid #ccc;">
+                        <h2 style="margin: 0; font-size: 24px;">
+                            Jenkins Build Report
+                        </h2>
+                    </div>
+
+                    <div style="padding: 20px 0; font-size: 16px;">
+
+                        <p>
+                            <b>Job:</b> ${env.JOB_NAME}
+                        </p>
+
+                        <p>
+                            <b>Build Number:</b> #${env.BUILD_NUMBER}
+                        </p>
+
+                      <p>
+                            <b>Status:</b>
+                            <span style="color: red; font-weight: bold;">
+                                ${buildStatus}
+                            </span>
+                        </p>
+
+                        <p>
+                            Check the full console output
+                            <a href="${env.BUILD_URL}console"
+                               style="color: #0645ad;">
+                                here
+                            </a>.
+                        </p>
+
+                    </div>
+                </div>
+
+            </body>
+            </html>"""
+            
+        String recipient = 'ashwinishahu04@gmail.com'
+        emailext body: body, subject: subject, to: recipient, mimeType: 'text/html'
+        }
