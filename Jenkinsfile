@@ -1,5 +1,14 @@
 pipeline{
     agent any
+
+    options{
+        buildDiscarder(logRotator(numToKeepStr: '5'))
+        disableConcurrentBuilds()
+    }
+
+    triggers{
+        githubPush()
+    }
     
     environment{
         TOMCAT_SERVERIP = "54.85.70.130"
