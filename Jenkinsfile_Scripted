@@ -1,60 +1,97 @@
- node {  
-        def mavenHome = tool name: 'Maven-3.9.11', type: 'maven'
-        def tomcatSystemIP="172.31.19.130"
-        def tomcatserverSSHUserName="ec2-user"
-        
-        try { 
-            
-        stage("Git Clone") {
-            git branch: 'development', credentialsId: 'GitHubCred', url: 'https://github.com/Rushi-Technologies/student-reg-webapp.git'
-        }
-        
-        stage("Maven Build") {
-            sh "${mavenHome}/bin/mvn clean package"
-        }
-        
-        stage("Maven Verify And Sonar Scan") {
-          withCredentials([string(credentialsId: 'SonarQubeToken', variable: 'SonarToken')]) {
-            sh """
-                ${mavenHome}/bin/mvn clean verify sonar:sonar -Dsonar.token=${SonarToken}
-               """
-          }      
-        }
-        
-        stage("Maven Deploy") {
-            sh "${mavenHome}/bin/mvn clean deploy"
-        }
-        
-        stage("Deploy War To Tomcat"){
-            sshagent(['TomcatServer_SSH_Credetails']) {
-                sh """
-                    ssh -o StrictHostKeyChecking=no ${tomcatserverSSHUserName}@${tomcatSystemIP} sudo systemctl stop tomcat
-                    sleep 20
-                    ssh -o StrictHostKeyChecking=no ${tomcatserverSSHUserName}@${tomcatSystemIP} rm /opt/tomcat/webapps/student-reg-webapp.war
-                    scp -o StrictHostKeyChecking=no target/student-reg-webapp.war ${tomcatserverSSHUserName}@${tomcatSystemIP}:/opt/tomcat/webapps/student-reg-webapp.war
-                    ssh -o StrictHostKeyChecking=no ${tomcatserverSSHUserName}@${tomcatSystemIP} sudo systemctl start tomcat
-                """
+properties([buildDiscarder(logRotator(artifactDaysToKeepStr: '', artifactNumToKeepStr: '', daysToKeepStr: '5', numToKeepStr: '4')), disableConcurrentBuilds(), pipelineTriggers([githubPush()])])
+node{ 
+    
+    try{
+    def mavenHomeDir = tool name: "Maven_3.9.16", type: 'maven'
+    def sonarqube = "http://35.171.220.136:9000/"
+    
+    stage("Git clone"){
+        git branch: 'development', credentialsId: 'GithubToken', url: 'https://github.com/ashwinishahu04/student-reg-webapp.git'
+    }
+    
+    stage("Maven Build"){
+        sh "${mavenHomeDir}/bin/mvn clean package"
+    }
+    
+    stage("SonarScan"){
+        withSonarQubeEnv('SonarqubeServer') {
+            sh "${mavenHomeDir}/bin/mvn clean package sonar:sonar"
+            }
+         }
+    
+    stage("Quality Gate") {
+            timeout(time: 1, unit: 'HOURS') {
+                def qg = waitForQualityGate()
+                if (qg.status != 'OK') {
+                    error "Pipeline aborted due to quality gate failure: ${qg.status}"
+                }
             }
         }
-     } catch(err){
-       currentBuild.result = 'FAILURE'
-     } finally {
-       def buildStatus = currentBuild.result ?: 'SUCCESS'
-       def slackColorCode = (buildStatus == 'SUCCESS') ? 'good' : (buildStatus == 'FAILURE') ? 'danger' : 'warning'
-       
-       slackSend channel: 'lic-app-team', color: "${slackColorCode}", message: "Jenkins Job ${env.JOB_NAME} - ${env.BUILD_NUMBER} - ${buildStatus}. Check console output at ${env.BUILD_URL}"
-       
-       emailext body: """
-                    <html>
-                    <body style="font-family: Arial, sans-serif; background-color: #f4f4f4; padding: 20px;">
-                        <h2 style="color: #2d87f0;">Jenkins Build Notification</h2>
-                        <p><strong>Build Result:</strong> ${buildStatus}</p>
-                        <p><strong>Build Number:</strong> ${env.BUILD_NUMBER}</p>
-                        <p><strong>Project:</strong> ${env.JOB_NAME}</p>
-                        <p><strong>Build URL:</strong> <a href="${env.BUILD_URL}">${env.BUILD_URL}</a></p>
-                        <p>For more details, please visit the Jenkins job page.</p>
-                    </body>
-                    </html>
-                    """,subject: "${env.JOB_NAME} - ${env.BUILD_NUMBER} - Build ${buildStatus}", mimeType: 'text/html',to: 'balajireddy.urs@gmail.com'
-     }
+    
+    stage("Upload package to Nexus"){
+        sh "${mavenHomeDir}/bin/mvn clean deploy"
+    }
+    
+    stage("Deploying to Tomcat"){
+        deploy adapters: [tomcat9(alternativeDeploymentContext: '', credentialsId: 'Tomcat_Cred', path: '', url: 'http://54.85.70.130:8080')], contextPath: null, war: 'target/student-reg-webapp*.war'    
+    }
+    } catch(Exception e){
+        currentBuild.result = 'Failure'
+    }finally{
+        def buildStatus = currentBuild.result ?: 'SUCCESS'
+        sendEmail(buildStatus)
+    }
 }
+
+def sendEmail(String buildStatus) {
+
+    String subject = "${env.JOB_NAME} - Build #${env.BUILD_NUMBER} - ${buildStatus}"
+    String body = """<!DOCTYPE html>
+    <html>
+            <body style="font-family: Arial, sans-serif; color: #222;">
+
+                <div style="max-width: 600px; margin: 20px auto;">
+
+                    <div style="background-color: #f1f2f4;
+                                padding: 20px 12px;
+                                border-bottom: 3px solid #ccc;">
+                        <h2 style="margin: 0; font-size: 24px;">
+                            Jenkins Build Report
+                        </h2>
+                    </div>
+
+                    <div style="padding: 20px 0; font-size: 16px;">
+
+                        <p>
+                            <b>Job:</b> ${env.JOB_NAME}
+                        </p>
+
+                        <p>
+                            <b>Build Number:</b> #${env.BUILD_NUMBER}
+                        </p>
+
+                      <p>
+                            <b>Status:</b>
+                            <span style="color: red; font-weight: bold;">
+                                ${buildStatus}
+                            </span>
+                        </p>
+
+                        <p>
+                            Check the full console output
+                            <a href="${env.BUILD_URL}console"
+                               style="color: #0645ad;">
+                                here
+                            </a>.
+                        </p>
+
+                    </div>
+                </div>
+
+            </body>
+            </html>"""
+            
+        String recipient = 'ashwinishahu04@gmail.com,shahuayush84@gmail.com'
+        emailext body: body, subject: subject, to: recipient, mimeType: 'text/html'
+        }
+        
